@@ -1,0 +1,107 @@
+name: Monty callable iterator equality presubmit
+on:
+  push:
+    branches: ['codex-ci/monty-sentinel-f8bf0e3']
+permissions:
+  contents: read
+env:
+  UV_FROZEN: '1'
+jobs:
+  checks:
+    if: github.repository == 'GoldArowana/monty' && github.ref == 'refs/heads/codex-ci/monty-sentinel-f8bf0e3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      BASE: c15247e472e7dec9833127f5379dd32fff8cfb27
+      HEAD: f8bf0e3db1364aeade0cf5cfb13562a4e95b6763
+      HEAD_TREE: 1ae7c220a374a0151329f191d0feea27345610dc
+      CASE: crates/monty/test_cases/iter__sentinel.py
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'f8bf0e3db1364aeade0cf5cfb13562a4e95b6763'
+          fetch-depth: 2
+          persist-credentials: false
+      - run: |
+          test "$(git rev-parse HEAD)" = "$HEAD"
+          test "$(git rev-parse HEAD^{tree})" = "$HEAD_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          cp "$CASE" "$RUNNER_TEMP/sentinel-comparison.py"
+          git show "$BASE:$CASE" > "$RUNNER_TEMP/sentinel-control.py"
+          sha256sum "$RUNNER_TEMP/sentinel-comparison.py" "$RUNNER_TEMP/sentinel-control.py"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: nightly
+          components: rustfmt
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+          components: clippy
+      - run: rustup default stable
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          enable-cache: false
+      - name: Compare exact baseline and candidate through the Monty CLI
+        run: |
+          probe="$RUNNER_TEMP/sentinel-comparison.py"
+          for rev in "$BASE" "$HEAD"; do
+            git checkout --detach "$rev"
+            cargo build --locked -p monty-runtime --bin monty
+            printf 'quality_source pydantic/monty %s %s\n' "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})"
+            exit_code=0
+            target/debug/monty "$probe" > "$RUNNER_TEMP/monty-probe-$rev.log" 2>&1 || exit_code=$?
+            cat "$RUNNER_TEMP/monty-probe-$rev.log"
+            if [ "$exit_code" = 0 ]; then printf 'sentinel_comparison=passed\n'; fi
+            printf 'quality_exit %s\n' "$exit_code"
+            if [ "$rev" = "$BASE" ]; then
+              test "$exit_code" = 1
+              grep -Eq 'AssertionError: assert <Comparable object .* is None' "$RUNNER_TEMP/monty-probe-$rev.log"
+            else
+              test "$exit_code" = 0
+            fi
+            printf 'quality_source pydantic/monty %s %s\n' "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})"
+            target/debug/monty "$RUNNER_TEMP/sentinel-control.py"
+            printf 'ordinary_callable_iterator=passed\nquality_exit 0\n'
+          done
+      - name: Install project Python tools
+        run: make install-py
+      - name: Compare Monty with CPython 3.14
+        run: |
+          .venv/bin/python -VV
+          .venv/bin/python "$CASE"
+          PYO3_PYTHON="$PWD/.venv/bin/python" cargo run --locked -p monty-datatest -- iter__sentinel
+      - name: Check Python, Rust and Markdown formatting
+        run: |
+          uv run ruff format --check "$CASE"
+          uv run ruff check "$CASE"
+          make format-rs
+          make format-md
+          make lint-md
+          git diff HEAD --exit-code
+      - name: Run required Rust lint
+        run: |
+          PYO3_PYTHON="$PWD/.venv/bin/python" make lint-rs
+          git diff HEAD --exit-code
+  python-lint:
+    if: github.repository == 'GoldArowana/monty' && github.ref == 'refs/heads/codex-ci/monty-sentinel-f8bf0e3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'f8bf0e3db1364aeade0cf5cfb13562a4e95b6763'
+          persist-credentials: false
+      - run: |
+          test "$(git rev-parse HEAD)" = "f8bf0e3db1364aeade0cf5cfb13562a4e95b6763"
+          test "$(git rev-parse HEAD^{tree})" = "1ae7c220a374a0151329f191d0feea27345610dc"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          enable-cache: false
+      - run: make install-py
+      - name: Run required Python lint
+        run: |
+          make lint-py
+          git diff HEAD --exit-code
